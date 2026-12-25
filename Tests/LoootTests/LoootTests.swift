@@ -336,6 +336,9 @@ final class RouteTests: XCTestCase {
         XCTAssertEqual(m.data, Data([1, 2, 3]))
         XCTAssertEqual(m.contentType, "image/png")
 
+        _ = try await c.downloadMedia("/v1/media/my file/\u{e9}t\u{e9}%20a+b%.png")
+        XCTAssertEqual(t.last.url.absoluteString, "https://api.looot.ai/v1/media/my%20file/%C3%A9t%C3%A9%20a+b%25.png")
+
         for bad in ["https://evil.example/x", "//evil.example/x", "v1/x"] {
             do {
                 _ = try await c.downloadMedia(bad)
@@ -344,7 +347,7 @@ final class RouteTests: XCTestCase {
                 XCTAssertEqual(e.code, "invalid_request")
             }
         }
-        XCTAssertEqual(t.requests.count, 1)
+        XCTAssertEqual(t.requests.count, 2)
     }
 }
 
@@ -497,6 +500,34 @@ final class RunTests: XCTestCase {
         }
     }
 
+    func testWaitForRunUsesTheTimeLeftForALastPoll() async throws {
+        let t = MockTransport([
+            reply(#"{"runId":"r","status":"running"}"#),
+            reply(#"{"runId":"r","status":"running"}"#),
+            reply(#"{"runId":"r","status":"completed"}"#),
+        ])
+        let sleeps = Sleeps()
+        let run = try await makeClient(t, sleeps: sleeps).waitForRun("r", timeout: 100, interval: 60, maxInterval: 120)
+        XCTAssertEqual(run.status, .completed)
+        XCTAssertEqual(sleeps.all.count, 2)
+        XCTAssertEqual(sleeps.all[0], 60)
+        // The mock sleeper returns at once, so close to the full 100 s is left, less than the next 120 s delay.
+        XCTAssertEqual(sleeps.all[1], 100, accuracy: 5)
+    }
+
+    func testWaitForRunThrowsAfterTheLastPoll() async throws {
+        let t = MockTransport(json: #"{"runId":"r","status":"running"}"#)
+        let sleeps = Sleeps()
+        do {
+            _ = try await makeClient(t, sleeps: sleeps).waitForRun("r", timeout: 100, interval: 200)
+            XCTFail("should time out")
+        } catch let e as LoootError {
+            XCTAssertEqual(e.code, "timeout")
+        }
+        XCTAssertEqual(sleeps.all.count, 1)
+        XCTAssertEqual(t.requests.count, 2)
+    }
+
     func testAllRunsFollowsCursorsUntilNull() async throws {
         let t = MockTransport([
             reply(#"{"runs":[{"runId":"1"},{"runId":"2"}],"nextCursor":"c1"}"#),
@@ -595,6 +626,29 @@ final class ErrorTests: XCTestCase {
         } catch let e as LoootError {
             XCTAssertEqual(e.retryAfterSeconds, 3)
         }
+    }
+
+    func testRetryAfterCanBeAnHTTPDate() async throws {
+        func retryAfter(_ value: String) async throws -> Double? {
+            let t = MockTransport(json: #"{"error":{"code":"run_rate_limited","message":"m"}}"#, status: 429, headers: ["Retry-After": value])
+            do {
+                _ = try await makeClient(t, maxRetries: 0).balance()
+                XCTFail("should throw")
+                return nil
+            } catch let e as LoootError {
+                return e.retryAfterSeconds
+            }
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss"
+        let later = try await retryAfter(f.string(from: Date().addingTimeInterval(20)) + " GMT")
+        XCTAssertEqual(try XCTUnwrap(later), 15, accuracy: 6)
+        let past = try await retryAfter("Wed, 21 Oct 2015 07:28:00 GMT")
+        XCTAssertNil(past)
+        let junk = try await retryAfter("soon")
+        XCTAssertNil(junk)
     }
 }
 

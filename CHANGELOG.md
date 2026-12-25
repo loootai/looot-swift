@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `waitForRun(timeout:)` uses the whole timeout and polls one last time, instead of throwing as
+  soon as the next delay would pass the deadline.
+- `Retry-After` is also read when it is an HTTP-date.
+- `downloadMedia` percent-encodes spaces and non-ASCII characters in the path.
+
 ## 0.1.0 (2026-11-06)
 
 First release.

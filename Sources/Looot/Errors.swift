@@ -19,7 +19,7 @@ public struct LoootError: Error, Sendable, CustomStringConvertible, LocalizedErr
     public var retryable: Bool
     /// The gateway's one-sentence advice, when it sends one.
     public var retryHint: String?
-    /// The body's `retryAfterSeconds`, else the `Retry-After` header in seconds.
+    /// The body's `retryAfterSeconds`, else the `Retry-After` header, as seconds from now.
     public var retryAfterSeconds: Double?
     /// Set on a 402 `insufficient_balance`: where the user can add credit.
     public var topUp: TopUpLink?
@@ -126,12 +126,22 @@ public struct LoootError: Error, Sendable, CustomStringConvertible, LocalizedErr
             e.body = .string(String(decoding: response.body, as: UTF8.self))
         }
         if e.retryAfterSeconds == nil, let h = response.header("retry-after"),
-            let n = Double(h.trimmingCharacters(in: .whitespaces)), n > 0
+            let n = retryAfterSeconds(h.trimmingCharacters(in: .whitespaces)), n > 0
         {
             e.retryAfterSeconds = n
         }
         if !retryableSet { e.retryable = retryableByStatus(e.status, code: e.code) }
         return e
+    }
+
+    /// Reads `Retry-After` as seconds or as an HTTP-date (`Wed, 21 Oct 2026 07:28:00 GMT`).
+    private static func retryAfterSeconds(_ value: String) -> Double? {
+        if let n = Double(value) { return n }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f.date(from: value)?.timeIntervalSinceNow
     }
 
     static func transport(_ error: Error, method: String, path: String) -> LoootError {
