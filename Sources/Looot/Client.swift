@@ -329,17 +329,25 @@ public final class Looot: Sendable {
     ) async throws -> Run {
         let deadline = timeout.map { Date().addingTimeInterval($0) }
         var delay = interval
+        var lastPoll = false
         let path = "/v1/runs/" + segment(runId)
         while true {
             let run = try await getRun(runId)
             if run.isTerminal { return run }
-            if let deadline = deadline, Date().addingTimeInterval(delay) > deadline {
+            let left = deadline?.timeIntervalSinceNow
+            if lastPoll || (left ?? 1) <= 0 {
                 throw LoootError(
                     status: 0, code: "timeout", message: "GET \(path) did not reach a terminal status in time",
                     retryable: true, method: "GET", path: path)
             }
+            var pause = delay
+            if let left = left, left <= delay {
+                // Use the time that is left, then poll one last time.
+                pause = left
+                lastPoll = true
+            }
             do {
-                try await sleeper(delay)
+                try await sleeper(pause)
             } catch {
                 throw LoootError.transport(error, method: "GET", path: path)
             }
@@ -396,7 +404,7 @@ public final class Looot: Sendable {
                 message: "download path must start with a single \"/\"", method: "GET", path: downloadPath)
         }
         let parts = downloadPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        let path = String(parts[0])
+        let path = encodePath(String(parts[0]))
         let rawQuery = parts.count > 1 ? String(parts[1]) : nil
         let response = try await execute(method: "GET", path: path, rawQuery: rawQuery, body: nil, auth: true, idempotencyKey: nil)
         return Media(data: response.body, contentType: response.header("content-type"))
@@ -526,6 +534,24 @@ func percentEncode(_ s: String) -> String {
         }
     }
     return String(decoding: out, as: UTF8.self)
+}
+
+/// Percent-encodes what a URL path cannot hold (spaces, non-ASCII, and so on). Existing `%XX`
+/// escapes stay as they are.
+func encodePath(_ s: String) -> String {
+    let bytes = Array(s.utf8)
+    let safe = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/!$&'()*+,;=:@".utf8)
+    let hex = Set("0123456789ABCDEFabcdef".utf8)
+    var out = ""
+    for (i, b) in bytes.enumerated() {
+        let escape = b == 0x25 && i + 2 < bytes.count && hex.contains(bytes[i + 1]) && hex.contains(bytes[i + 2])
+        if escape || safe.contains(b) {
+            out.unicodeScalars.append(Unicode.Scalar(b))
+        } else {
+            out += "%" + (b < 16 ? "0" : "") + String(b, radix: 16, uppercase: true)
+        }
+    }
+    return out
 }
 
 private func segment(_ s: String) -> String { percentEncode(s) }

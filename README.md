@@ -200,6 +200,9 @@ bash scripts/leak-scan.sh .
 git config core.hooksPath .githooks   # runs the leak scan before each commit
 ```
 
+The tests use `@testable import`, so a release-mode run needs
+`swift test -c release -Xswiftc -enable-testing`.
+
 `swift test` needs XCTest, which ships with Xcode and with the Linux toolchain.
 
 ## Links
